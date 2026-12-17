@@ -4,7 +4,7 @@ A local Node.js security dashboard for your personal and organization repositori
 
 ![Dependabot Sitrep showing Dependabot and CodeQL findings, source filters, and repository coverage with fictional demo data](docs/images/demo-dashboard.jpg)
 
-*Screenshot from demo mode. All accounts, organizations, repositories, and alerts shown are fictional.*
+*Screenshots throughout this README are from demo mode. All accounts, organizations, repositories, and alerts shown are fictional.*
 
 ## Quick start
 
@@ -31,6 +31,16 @@ Open **[http://127.0.0.1:4317](http://127.0.0.1:4317)**. The first repository sc
 There are no npm dependencies to install and no build step. You do not need an `.env` file, a separate token, or a GitHub App installation. The dashboard uses the active `gh` account on the computer running the server.
 
 Use **Review scope** above the summary to select several organizations or owners together. Search the list, check the owners you want, or use **Organizations only** and **All owners**. The summary, finding totals, repository list, and Coverage view use this scope; repository filters further narrow the list. Use **All sources**, **Dependabot**, or **CodeQL** above the list to change which findings drive the severity counts, filters, and sorting. Repository details always show both sources, with CodeQL locations and links to the original GitHub alerts. Your selection is remembered locally for the current GitHub account and host. Sidebar owner shortcuts select a single owner, and **Clear all** resets the filters and scope.
+
+### CodeQL filtering and repository details
+
+Select **CodeQL** in the source switch to focus severity counts, filters, and repository sorting on open CodeQL code scanning findings—including repositories where Dependabot is disabled:
+
+![Dependabot Sitrep filtered to CodeQL findings only, showing CodeQL severity counts and repositories with fictional demo data](docs/images/demo-codeql-filter.jpg)
+
+Open any repository to inspect Dependabot and CodeQL findings side by side, including the CodeQL branch, file path and line number, rule ID, and direct links to the GitHub alerts:
+
+![Repository details drawer showing Dependabot and CodeQL findings together with CodeQL file location, rule ID, and GitHub alert links using fictional demo data](docs/images/demo-repo-details.jpg)
 
 ## Try the demo
 
