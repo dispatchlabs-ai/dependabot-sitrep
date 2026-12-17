@@ -1,8 +1,8 @@
 # Dependabot Sitrep
 
-A Node.js dashboard for Dependabot alerts across your personal and organization repositories, using your own GitHub CLI login. Filter repositories, sort vulnerability counts by severity, inspect alerts, and find gaps in Dependabot coverage.
+A local Node.js security dashboard for your personal and organization repositories, using your own GitHub CLI login. Review Dependabot dependency alerts and CodeQL code scanning findings together, prioritize repositories by severity, and find gaps in Dependabot coverage.
 
-![Dependabot Sitrep showing repository coverage, severity counts, filters, and alert settings with fictional demo data](docs/images/demo-dashboard.jpg)
+![Dependabot Sitrep showing Dependabot and CodeQL findings, source filters, and repository coverage with fictional demo data](docs/images/demo-dashboard.jpg)
 
 *Screenshot from demo mode. All accounts, organizations, repositories, and alerts shown are fictional.*
 
@@ -24,13 +24,13 @@ gh auth status --hostname github.com
 npm start
 ```
 
-Follow the browser sign-in prompts from `gh`. The `security_events` scope allows reading Dependabot alerts. If you already use `gh`, check the active account with `gh auth status --hostname github.com`; you can use that existing login and add missing permissions as described below.
+Follow the browser sign-in prompts from `gh`. The `security_events` scope allows reading Dependabot and CodeQL alerts when your account has access. If you already use `gh`, check the active account with `gh auth status --hostname github.com`; you can use that existing login and add missing permissions as described below.
 
 Open **[http://127.0.0.1:4317](http://127.0.0.1:4317)**. The first repository scan starts automatically. Counts update as repositories are scanned; use **Refresh repos** for a new scan. Stop the server with **Ctrl+C**.
 
 There are no npm dependencies to install and no build step. You do not need an `.env` file, a separate token, or a GitHub App installation. The dashboard uses the active `gh` account on the computer running the server.
 
-Use **Review scope** above the summary to select several organizations or owners together. Search the list, check the owners you want, or use **Organizations only** and **All owners**. The summary, alert totals, repository list, and Coverage view use this scope; repository filters further narrow the list. Your selection is remembered locally for the current GitHub account and host. Sidebar owner shortcuts select a single owner, and **Clear all** resets the filters and scope.
+Use **Review scope** above the summary to select several organizations or owners together. Search the list, check the owners you want, or use **Organizations only** and **All owners**. The summary, finding totals, repository list, and Coverage view use this scope; repository filters further narrow the list. Use **All sources**, **Dependabot**, or **CodeQL** above the list to change which findings drive the severity counts, filters, and sorting. Repository details always show both sources, with CodeQL locations and links to the original GitHub alerts. Your selection is remembered locally for the current GitHub account and host. Sidebar owner shortcuts select a single owner, and **Clear all** resets the filters and scope.
 
 ## Try the demo
 
@@ -71,10 +71,11 @@ npm start -- --port 4318
 
 - **Repository access:** all pages of GitHub's authenticated-user repository endpoint, including personal repositories, direct collaborations, and organization/team access.
 - **Alerts enabled:** GitHub's explicit GraphQL `hasVulnerabilityAlertsEnabled` field. An API failure is shown as unknown, never assumed disabled.
-- **Open alerts:** all pages of each readable repository's open Dependabot alerts, grouped by severity. Only a successful read can produce a zero count.
-- **Coverage:** enabled repositories out of the stated set of repositories. Archived repositories remain separately identifiable.
+- **Dependabot findings:** all pages of each readable repository’s open dependency alerts.
+- **CodeQL findings:** all pages of open CodeQL code scanning alerts for the default branch, checked independently of Dependabot. The dashboard uses GitHub’s security severity, not the rule’s diagnostic severity. Other code scanning tools are not included.
+- **Coverage:** Dependabot enablement across the selected repositories. Archived repositories remain separately identifiable. A readable CodeQL list does not confirm that every language has been analyzed or that its results are current.
 
-Repository visibility depends on the **active gh account and its credentials**, including organization SSO authorization and token restrictions. The dashboard cannot discover access hidden from those credentials. Counts remain partial while scanning or when alert access is unavailable. A new scan uses the active account again; switching accounts clears the previous account's snapshot.
+Repository visibility depends on the **active gh account and its credentials**, including organization SSO authorization and token restrictions. The dashboard cannot discover access hidden from those credentials. Counts remain partial while scanning or when a source cannot be read. A repository shows a verified zero only when the selected source (or both sources in the combined view) was read successfully. A 403 or 404 for CodeQL does not distinguish missing setup from missing permissions, so those counts remain unavailable. A new scan uses the active account again; switching accounts clears the previous account's snapshot.
 
 The scan uses batched metadata reads, sequential alert requests, and security-update setting reads for repositories where you have administrator access. Results and progress stay in memory until the server stops. Refresh explicitly to scan again. Rate limits pause the scan and show when another attempt is allowed.
 
@@ -100,7 +101,7 @@ If authentication fails, run `gh auth status --hostname github.com` to check the
 gh auth refresh --hostname github.com --scopes security_events
 ```
 
-Private repository discovery needs appropriate repository access. Organization SSO may require authorizing the credentials for that organization. Fine-grained personal access tokens can be limited to a single resource owner and selected repositories, and need **Dependabot alerts: read** permission to read alerts. Alert access and repository access are separate permissions, so a repository may appear while its alert counts remain unavailable. Unavailable counts are not zero vulnerabilities. See GitHub's [Dependabot alert permissions](https://docs.github.com/en/rest/dependabot/alerts#list-dependabot-alerts-for-a-repository).
+Private repository discovery needs appropriate repository access. Organization SSO may require authorizing the credentials for that organization. Fine-grained personal access tokens can be limited to a single resource owner and selected repositories, and need **Dependabot alerts: read** and/or **Code scanning alerts: read** for the corresponding source. Alert access and repository access are separate permissions, so a repository may appear while its counts remain unavailable. See GitHub’s [Dependabot alert permissions](https://docs.github.com/en/rest/dependabot/alerts#list-dependabot-alerts-for-a-repository) and [code scanning alert permissions](https://docs.github.com/en/rest/code-scanning/code-scanning#list-code-scanning-alerts-for-a-repository).
 
 If the dashboard uses an unexpected identity, check whether your terminal sets `GH_TOKEN` or `GITHUB_TOKEN`: these override the stored login for GitHub.com. Enterprise Server uses `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`. After changing these environment variables, restart the server from the updated terminal. See the [GitHub CLI environment reference](https://cli.github.com/manual/gh_help_environment).
 

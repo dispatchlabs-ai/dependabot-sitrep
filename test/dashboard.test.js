@@ -26,6 +26,7 @@ function fakeClient(repositories = [rawRepo(1)]) {
       return new Map(rows.map((row) => [String(row.id), { enabled: row.enabled ?? null, permission: row.permissions.admin ? 'ADMIN' : 'WRITE', error: null }]));
     },
     async listAlerts(fullName) { this.calls.push(`alerts:${fullName}`); return [alert()]; },
+    async listCodeqlAlerts() { return []; },
     async getRepository(fullName) { this.calls.push(`repository:${fullName}`); return this.repositories.find((row) => row.full_name === fullName); },
     async getSecurityUpdates(fullName) {
       const row = this.repositories.find((repo) => repo.full_name === fullName);
@@ -85,6 +86,56 @@ test('disabled and unavailable alert counts remain unknown; empty successful ale
   assert.equal(state.repositories[2].alertsEnabled, null);
   assert.equal(state.repositories[3].alertsEnabled, true);
   assert.equal(state.repositories[3].counts.critical, 1);
+});
+
+test('CodeQL is independent of Dependabot and unavailable reads never become zero findings', async () => {
+  const client = fakeClient([
+    rawRepo(1, { enabled: false, default_branch: 'trunk', permissions: { push: true } }), rawRepo(2), rawRepo(3),
+  ]);
+  client.listCodeqlAlerts = async (fullName, branch) => {
+    if (fullName.endsWith('repo-1')) {
+      assert.equal(branch, 'trunk');
+      return [{ number: 1, severity: 'critical', path: 'src/example.js', line: 12, url: 'https://elsewhere.example/1', token: 'do-not-copy' }];
+    }
+    if (fullName.endsWith('repo-2')) throw err('not_found', 'Permission details', 404);
+    return [];
+  };
+  const state = (await scanned(client)).snapshot();
+  const [codeOnly, dependenciesOnly, verified] = state.repositories;
+  assert.equal(codeOnly.alertsEnabled, false);
+  assert.equal(codeOnly.counts, null);
+  assert.equal(codeOnly.codeql.counts.critical, 1);
+  assert.equal(codeOnly.codeql.alerts[0].path, 'src/example.js');
+  assert.equal(codeOnly.codeql.alerts[0].url, null);
+  assert.equal(codeOnly.codeql.alerts[0].token, undefined);
+  assert.equal(dependenciesOnly.counts.high, 1);
+  assert.equal(dependenciesOnly.codeql.state, 'unavailable');
+  assert.equal(dependenciesOnly.codeql.counts, null);
+  assert.equal(verified.codeql.state, 'complete');
+  assert.equal(verified.codeql.counts.total, 0);
+  assert.deepEqual(client.writes, []);
+});
+
+test('CodeQL rate limiting pauses the scan without discarding Dependabot results', async () => {
+  const client = fakeClient([rawRepo(1), rawRepo(2)]);
+  let reads = 0;
+  client.listCodeqlAlerts = async () => { reads++; throw err('rate_limit', 'GitHub rate limit reached.', 429); };
+  const state = (await scanned(client)).snapshot();
+  assert.equal(reads, 1);
+  assert.equal(state.scan.status, 'paused');
+  assert.equal(state.repositories[0].counts.high, 1);
+  assert.equal(state.repositories[0].codeql.state, 'queued');
+  assert.equal(state.repositories[0].codeql.counts, null);
+  assert.equal(state.repositories[1].scanState, 'queued');
+});
+
+test('enabling Dependabot alerts preserves existing CodeQL findings', async () => {
+  const client = fakeClient([rawRepo(1, { enabled: false, default_branch: 'main' })]);
+  client.listCodeqlAlerts = async () => [{ number: 1, severity: 'high' }];
+  const dashboard = await scanned(client);
+  const before = dashboard.snapshot().repositories[0].codeql;
+  assert.equal(before.counts.high, 1);
+  assert.deepEqual((await dashboard.enableRepository('1')).repositories[0].codeql, before);
 });
 
 test('owner types distinguish organizations from personal and outside-collaborator repositories', async () => {

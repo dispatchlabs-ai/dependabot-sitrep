@@ -1,14 +1,14 @@
 /* Browser client for the local Node server. Credentials remain managed by gh. */
 import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
+import { compareFindingPriority, findingCounts, knownCount, openFindings, severities, sourceCounts, sources } from './security-findings.js';
 
 (() => {
   'use strict';
-  const severities = ['critical', 'high', 'medium', 'low'];
   const $ = selector => document.querySelector(selector);
   const $$ = selector => [...document.querySelectorAll(selector)];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const icon = (name, cls = '') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-  const defaults = { org: 'all', query: '', status: 'all', severity: 'all', hasAlerts: 'all', archived: 'all', sort: 'critical', sortDirection: 'desc', attention: false, canEnable: false };
+  const defaults = { org: 'all', source: 'all', query: '', status: 'all', severity: 'all', hasAlerts: 'all', archived: 'all', sort: 'priority', sortDirection: 'desc', attention: false, canEnable: false };
   const state = { view: 'repositories', sidebarCollapsed: false, filters: { ...defaults }, snapshot: null, connected: false, scanning: false, activeRepo: null, pendingEnable: null, pendingTarget: 'alerts', enabling: false, requesting: false, error: null };
   const mobileQuery = window.matchMedia('(max-width: 700px)');
   let mobileNavigationOpen = false;
@@ -19,13 +19,15 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
     state.sidebarCollapsed = saved?.sidebarCollapsed === true;
     savedOwnerScope = saved?.ownerScope;
   } catch { /* Storage is optional. */ }
-  const total = repo => repo.countsReadable ? repo.counts.total : null;
+  const total = (repo, source = 'dependabot') => sourceCounts(repo, source)?.total ?? null;
+  const pendingCodeql = repo => ['queued', 'scanning'].includes(repo.codeql.state);
+  const codeqlCaption = repo => total(repo, 'codeql') !== null ? `${total(repo, 'codeql')} open` : pendingCodeql(repo) ? 'Pending' : 'Unavailable';
   const status = repo => repo.enabled === true ? 'enabled' : repo.enabled === false ? 'disabled' : 'unknown';
   const eligible = repo => Boolean(repo?.canEnable && repo.admin && !repo.archived && repo.enabled === false && state.connected && !state.scanning && !state.enabling && !state.requesting);
   const eligibleSecurity = repo => Boolean(repo?.admin && !repo.archived && repo.enabled === true && repo.securityUpdatesEnabled !== true && state.connected && !state.scanning && !state.enabling && !state.requesting);
   const eligibleTarget = repo => state.pendingTarget === 'security-updates' ? eligibleSecurity(repo) : eligible(repo);
   const securityStatus = repo => repo.securityUpdatesEnabled === true ? (repo.securityUpdatesPaused === true ? 'Paused' : repo.securityUpdatesPaused === false ? 'Enabled' : 'Enabled · pause status unknown') : repo.securityUpdatesEnabled === false ? 'Disabled' : 'Unknown';
-  const needsAttention = repo => !repo.archived && (repo.enabled !== true || !repo.countsReadable || total(repo) > 0 || (repo.admin && repo.securityUpdatesEnabled !== true) || repo.securityUpdatesPaused === true);
+  const needsAttention = repo => !repo.archived && (repo.enabled !== true || !repo.countsReadable || total(repo) > 0 || total(repo, 'codeql') > 0 || (repo.admin && repo.securityUpdatesEnabled !== true) || repo.securityUpdatesPaused === true);
   const login = () => state.snapshot?.session.login;
   const owners = () => [...new Set(repositories.map(repo => repo.owner))].sort((a, b) => a.localeCompare(b));
   const organizations = () => [...new Set(repositories.filter(repo => repo.ownerType === 'Organization').map(repo => repo.owner))];
@@ -56,21 +58,21 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
     $('#owner-no-matches').hidden = $$('.owner-option').some(option => !option.hidden);
   }
   function summarize(repos) {
-    const counts = Object.fromEntries(severities.map(severity => [severity, repos.reduce((sum, repo) => sum + (repo.countsReadable ? repo.counts[severity] || 0 : 0), 0)]));
-    return { total: repos.length, enabled: repos.filter(repo => repo.enabled === true).length, disabled: repos.filter(repo => repo.enabled === false).length, unknown: repos.filter(repo => repo.enabled === null).length, readable: repos.filter(repo => repo.countsReadable).length, restricted: repos.filter(repo => repo.enabled === null || (repo.enabled === true && !repo.countsReadable)).length, attention: repos.filter(needsAttention).length, counts, alerts: repos.reduce((sum, repo) => sum + (total(repo) || 0), 0) };
+    return { total: repos.length, enabled: repos.filter(repo => repo.enabled === true).length, disabled: repos.filter(repo => repo.enabled === false).length, unknown: repos.filter(repo => repo.enabled === null).length, restricted: repos.filter(repo => repo.enabled === null || (repo.enabled === true && !repo.countsReadable)).length, attention: repos.filter(needsAttention).length };
   }
   function filterRepos() {
     const f = state.filters;
-    return ownerScope().filter(repo => {
-      const count = total(repo);
+    return ownerScope().map(repo => ({ repo, findings: findingCounts([repo], f.source) })).filter(({ repo, findings }) => {
+      const count = knownCount(findings);
       return `${repo.fullName} ${repo.language || ''}`.toLowerCase().includes(f.query.toLowerCase().trim())
-        && (f.status === 'all' || status(repo) === f.status) && (f.severity === 'all' || (repo.countsReadable && repo.counts[f.severity] > 0))
-        && (f.hasAlerts === 'all' || (f.hasAlerts === 'yes' ? count > 0 : f.hasAlerts === 'no' ? repo.enabled === true && count === 0 : count === null))
+        && (f.status === 'all' || status(repo) === f.status) && (f.severity === 'all' || findings.counts[f.severity] > 0)
+        && (f.hasAlerts === 'all' || (f.hasAlerts === 'yes' ? count > 0 : f.hasAlerts === 'no' ? count === 0 : findings.partial))
         && (f.archived === 'all' || (f.archived === 'archived' ? repo.archived : !repo.archived)) && (!f.attention || needsAttention(repo)) && (!f.canEnable || repo.canEnable || (repo.admin && !repo.archived && repo.enabled === true && repo.securityUpdatesEnabled !== true));
-    }).sort((a, b) => {
+    }).sort(({ repo: a, findings: aFindings }, { repo: b, findings: bFindings }) => {
       const byName = a.fullName.localeCompare(b.fullName);
       const direction = f.sortDirection === 'asc' ? 1 : -1;
       if (f.sort === 'name') return direction * byName;
+      if (f.sort === 'priority') return compareFindingPriority(aFindings, bFindings, direction) || byName;
       let left, right;
       if (f.sort === 'language') {
         left = a.language || null; right = b.language || null;
@@ -78,8 +80,9 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
         const order = { enabled: 0, disabled: 1 };
         left = order[status(a)] ?? null; right = order[status(b)] ?? null;
       } else {
-        left = f.sort === 'alerts' ? total(a) : a.countsReadable ? a.counts[f.sort] ?? null : null;
-        right = f.sort === 'alerts' ? total(b) : b.countsReadable ? b.counts[f.sort] ?? null : null;
+        const key = f.sort === 'alerts' ? 'total' : f.sort;
+        left = knownCount(aFindings, key);
+        right = knownCount(bFindings, key);
       }
       // Missing values stay last in both directions; a successful zero remains sortable.
       if (left === null || right === null) return left === right ? byName : left === null ? 1 : -1;
@@ -90,24 +93,30 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
   function badge(repo) { const value = status(repo); return `<span class="status-badge ${value}"><span class="status-dot"></span>${value[0].toUpperCase() + value.slice(1)}</span>`; }
   function coverageBar(stats) { return `<div class="coverage-track" role="img" aria-label="${stats.enabled} enabled, ${stats.disabled} disabled, ${stats.unknown} unknown, of ${stats.total} repositories">${['enabled', 'disabled', 'unknown'].map(value => stats[value] ? `<span class="coverage-segment ${value}" data-weight="${stats[value]}"></span>` : '').join('')}</div>`; }
   function renderMetrics() {
-    const stats = summarize(ownerScope());
+    const repos = ownerScope();
+    const stats = summarize(repos), findings = findingCounts(repos);
     const scopeNote = state.filters.org === 'all' ? `${organizations().length} organizations · ${repositories.filter(repo => repo.owner === login()).length} personal repos` : scopeLabel();
-    const partial = state.scanning || ['paused', 'error'].includes(state.snapshot?.scan.status);
+    const unrated = findings.counts.total - severities.reduce((sum, severity) => sum + findings.counts[severity], 0);
+    const sourceTotals = Object.entries(sources).map(([source, label]) => `<span>${icon(source === 'codeql' ? 'code' : 'package')}${label} <strong>${findings.totals[source] ?? '—'}</strong></span>`).join('');
     $('#metrics-grid').innerHTML = `
       <article class="metric-card" data-od-id="metric-repositories"><div class="metric-label">Visible repositories${icon('repo')}</div><div class="metric-value">${stats.total.toString().padStart(2, '0')}</div><div class="metric-note">${esc(scopeNote)}</div></article>
-      <article class="metric-card" data-od-id="metric-open-alerts"><div class="metric-label">Open alerts <span class="metric-tag">${partial ? 'PARTIAL' : 'READABLE'}</span></div><div class="metric-inline"><div class="metric-value">${stats.readable ? stats.alerts : '—'}</div><span class="metric-side-note">across ${stats.readable} readable repos</span></div><div class="severity-legend">${severities.map(severity => `<span class="severity-item"><span class="severity-dot ${severity}"></span><strong>${stats.readable ? stats.counts[severity] : '—'}</strong><span>${severity === 'medium' ? 'Med' : severity[0].toUpperCase() + severity.slice(1)}</span></span>`).join('')}</div><div class="metric-note">${stats.total - stats.readable} repos excluded from alert totals</div></article>
-      <article class="metric-card" data-od-id="metric-coverage"><div class="metric-label">Alerts enabled${icon('shield')}</div><div class="metric-inline"><div class="metric-value">${stats.enabled}<span class="metric-denominator">/ ${stats.total}</span></div><span class="metric-side-note">repositories</span></div>${coverageBar(stats)}<div class="metric-note">${stats.disabled} disabled · ${stats.unknown} unknown</div></article>
+      <article class="metric-card findings-metric" data-od-id="metric-open-alerts"><div class="metric-label">Open security findings ${findings.partial ? '<span class="metric-tag" title="Some repositories are missing data from one or both sources">PARTIAL</span>' : icon('shield')}</div><div class="metric-inline"><div class="metric-value">${knownCount(findings) ?? '—'}</div><span class="metric-side-note">${findings.partial ? 'from available reads' : 'in review scope'}</span></div><div class="metric-source-totals">${sourceTotals}</div><div class="severity-legend">${severities.map(severity => `<span class="severity-item"><span class="severity-dot ${severity}"></span><strong>${knownCount(findings, severity) ?? '—'}</strong><span>${severity === 'medium' ? 'Med' : severity[0].toUpperCase() + severity.slice(1)}</span></span>`).join('')}${unrated ? `<span class="severity-item"><strong>${unrated}</strong> Unrated</span>` : ''}</div></article>
+      <article class="metric-card" data-od-id="metric-coverage"><div class="metric-label">Dependabot coverage${icon('shield')}</div><div class="metric-inline"><div class="metric-value">${stats.enabled}<span class="metric-denominator">/ ${stats.total}</span></div><span class="metric-side-note">repositories</span></div>${coverageBar(stats)}<div class="metric-note">${stats.disabled} disabled · ${stats.unknown} unknown</div></article>
       <article class="metric-card attention-metric" data-od-id="metric-attention"><div class="metric-label">Needs attention${icon('alert')}</div><div class="metric-value">${stats.attention.toString().padStart(2, '0')}<span class="metric-unit">repos</span></div><button class="metric-link" id="show-attention">Review active repositories ${icon('arrow')}</button></article>`;
     const warnings = state.snapshot?.warnings || [];
     $('#access-notice').hidden = stats.restricted === 0 && !warnings.length;
     $('#access-notice-copy').textContent = [stats.restricted ? `${stats.restricted} of ${stats.total} repositories in this scope have unknown settings or unreadable alert counts. Missing counts are excluded from totals.` : '', ...warnings].filter(Boolean).join(' ');
   }
-  function rowMarkup(repo) {
-    const count = total(repo), pending = ['queued', 'scanning'].includes(repo.scanState);
-    const mobileCounts = count === null ? '<span class="counts-unavailable">Alert counts unavailable</span>' : severities.map(severity => `<span><span class="severity-dot ${severity}"></span><b>${repo.counts[severity]}</b><span class="sr-only"> ${severity} alerts</span></span>`).join('');
-    const caption = pending ? (repo.scanState === 'scanning' ? 'Checking alerts…' : 'Waiting to be checked') : repo.enabled === false ? (repo.archived ? 'Archived repository' : repo.admin ? 'Ready to enable' : 'Admin permission required') : !repo.countsReadable ? (repo.scanState === 'error' ? 'Could not read alerts' : 'Counts unavailable') : count === 0 ? 'No open alerts returned' : `${count} open alerts`;
+  function rowMarkup({ repo, findings }) {
+    const dependabotCount = total(repo);
+    const cells = severities.map(severity => {
+      const count = knownCount(findings, severity);
+      const label = count === null ? `${severity} count unavailable` : `${count} known ${severity} findings`;
+      return { severity, count, label };
+    });
+    const mobileCounts = !findings.readable ? '<span class="counts-unavailable">Finding counts unavailable</span>' : cells.map(({ severity, count, label }) => `<span aria-label="${label}"><span class="severity-dot ${severity}"></span><b>${count ?? '—'}</b><span class="sr-only"> ${severity} findings</span></span>`).join('');
     const action = eligible(repo) ? `<button class="row-action enable-action" data-enable="${esc(repo.id)}">${icon('shield')}Enable</button>` : eligibleSecurity(repo) ? `<button class="row-action enable-action" data-enable-security="${esc(repo.id)}">${icon('shield')}Enable security PRs</button>` : `<button class="row-action icon-button" data-open="${esc(repo.id)}" aria-label="View ${esc(repo.name)} details">${icon('chevron')}</button>`;
-    return `<tr class="repo-row ${repo.archived ? 'archived-row' : ''}" data-repo="${esc(repo.id)}"><td class="repository-cell"><div class="repo-cell">${icon(repo.archived ? 'package' : 'repo')}<div class="repo-name"><button class="repo-open" data-open="${esc(repo.id)}"><span class="owner">${esc(repo.owner)}</span><strong>${esc(repo.name)}</strong></button><div class="repo-meta">${repo.private ? icon('lock') : ''}<span>${repo.private ? 'Private' : 'Public'}</span>${repo.archived ? '<span class="archived-label">Archived</span>' : ''}</div></div></div><div class="mobile-counts">${mobileCounts}</div></td><td class="language-cell"><span class="language-dot lang-${languageClass(repo.language)}"></span>${esc(repo.language || '—')}</td><td class="status-cell">${badge(repo)}<span class="status-caption">${caption}</span><span class="status-caption">Security PRs: ${securityStatus(repo)}</span></td>${severities.map(severity => `<td class="counts-cell"><span class="severity-count ${count === null ? 'unavailable' : repo.counts[severity] ? severity : 'zero'}" aria-label="${count === null ? `${severity} count unavailable` : `${repo.counts[severity]} ${severity} alerts`}">${count === null ? '—' : repo.counts[severity]}</span></td>`).join('')}<td class="actions-cell">${action}</td></tr>`;
+    return `<tr class="repo-row ${repo.archived ? 'archived-row' : ''}" data-repo="${esc(repo.id)}"><td class="repository-cell"><div class="repo-cell">${icon(repo.archived ? 'package' : 'repo')}<div class="repo-name"><button class="repo-open" data-open="${esc(repo.id)}"><span class="owner">${esc(repo.owner)}</span><strong>${esc(repo.name)}</strong></button><div class="repo-meta">${repo.private ? icon('lock') : ''}<span>${repo.private ? 'Private' : 'Public'}</span>${repo.archived ? '<span class="archived-label">Archived</span>' : ''}</div></div></div><div class="mobile-counts">${mobileCounts}</div></td><td class="language-cell"><span class="language-dot lang-${languageClass(repo.language)}"></span>${esc(repo.language || '—')}</td><td class="status-cell"><div class="row-source">${icon('package')}<span>Dependabot</span>${badge(repo)}${dependabotCount !== null ? `<span>${dependabotCount} open</span>` : ''}</div><div class="row-source">${icon('code')}<span>CodeQL</span><span class="codeql-status${total(repo, 'codeql') > 0 ? ' has-findings' : ''}">${codeqlCaption(repo)}</span></div><span class="status-caption">Security PRs: ${securityStatus(repo)}</span></td>${cells.map(({severity, count, label}) => `<td class="counts-cell"><span class="severity-count ${count === null ? 'unavailable' : count ? severity : 'zero'}" aria-label="${label}">${count ?? '—'}</span></td>`).join('')}<td class="actions-cell">${action}</td></tr>`;
   }
   function renderRows() {
     const repos = filterRepos(), key = JSON.stringify([repos, state.scanning, state.enabling, state.requesting]);
@@ -123,8 +132,8 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
     $('#no-results p').textContent = !repositories.length ? 'Repository visibility depends on your active GitHub CLI credentials, organization access, and SSO authorization.' : 'Try a different search or clear your filters.';
     $('#section-count').textContent = repos.length;
     $('#result-summary').textContent = `Showing ${repos.length} of ${ownerScope().length} repositories in ${state.filters.org === 'all' ? 'all owners' : 'this owner scope'} · ${repositories.length} discovered overall`;
-    const f = state.filters, labels = { org: scopeLabel(), query: `Search: ${f.query}`, status: `Status: ${f.status}`, severity: `Severity: ${f.severity}`, hasAlerts: f.hasAlerts === 'yes' ? 'Has open alerts' : f.hasAlerts === 'no' ? 'Verified zero alerts' : 'Counts unavailable', archived: f.archived === 'active' ? 'Active only' : 'Archived only', attention: 'Needs attention', canEnable: 'Can enable' };
-    const keys = Object.keys(f).filter(k => !['sort', 'sortDirection'].includes(k) && f[k] !== defaults[k]);
+    const f = state.filters, labels = { org: scopeLabel(), query: `Search: ${f.query}`, status: `Dependabot: ${f.status}`, severity: `Severity: ${f.severity}`, hasAlerts: f.hasAlerts === 'yes' ? 'Has open findings' : f.hasAlerts === 'no' ? 'Verified zero findings' : 'Incomplete counts', archived: f.archived === 'active' ? 'Active only' : 'Archived only', attention: 'Needs attention', canEnable: 'Can enable' };
+    const keys = Object.keys(f).filter(k => !['sort', 'sortDirection', 'source'].includes(k) && f[k] !== defaults[k]);
     $('#active-filters').hidden = !keys.length;
     $('#active-filters').innerHTML = keys.map(k => `<button class="filter-chip" data-clear="${k}" aria-label="Remove ${esc(labels[k])} filter">${esc(labels[k])}${icon('close')}</button>`).join('') + (keys.length ? '<button class="text-button" data-action="clear-filters">Clear all</button>' : '');
     const extra = ['severity', 'hasAlerts', 'archived', 'attention', 'canEnable'].filter(k => f[k] !== defaults[k]).length;
@@ -151,13 +160,15 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
   }
   function renderCoverage() {
     const groups = [...new Set(ownerScope().map(repo => repo.owner))].sort((a, b) => a.localeCompare(b));
-    $('#coverage-view').innerHTML = `<div class="section-heading"><div><h2>Coverage by owner</h2></div><span class="table-hint">Within the selected owner scope</span></div><div class="coverage-list">${groups.map(owner => {
+    $('#coverage-view').innerHTML = `<div class="section-heading"><div><h2>Dependabot coverage by owner</h2></div><span class="table-hint">Within the selected owner scope</span></div><div class="coverage-list">${groups.map(owner => {
       const stats = summarize(repositories.filter(repo => repo.owner === owner));
       return `<article class="coverage-row"><div class="coverage-org"><span class="org-avatar">${esc(owner[0].toUpperCase())}</span><div><strong>${esc(owner)}</strong><small>${stats.total} repositories${owner === login() ? ' · personal' : ''}</small></div></div><div class="coverage-bar">${coverageBar(stats)}</div><div class="coverage-numbers"><strong>${stats.enabled}<span> / ${stats.total}</span></strong><button class="text-button" data-owner-review="${esc(owner)}">Review ${icon('arrow')}</button></div></article>`;
     }).join('')}</div><div class="coverage-legend"><span><i></i>Enabled</span><span class="disabled"><i></i>Disabled</span><span class="unknown"><i></i>Unknown</span></div><div class="coverage-explainer"><div><h3>Alert permissions</h3><p>Repository settings confirm whether alerts are enabled. Reading alert details requires separate permission. Unavailable settings remain unknown; missing alert counts are excluded from totals.</p></div><div><h3>Repository access</h3><p>Organization SSO and token restrictions can limit visible repositories. Archived repositories remain in coverage totals.</p></div></div>`;
   }
   function syncControls() {
     const ids = { query: ['repo-search'], status: ['status-filter', 'mobile-status-filter'], severity: ['severity-filter'], hasAlerts: ['alerts-filter'], archived: ['archive-filter'], sort: ['sort-filter'], sortDirection: ['sort-direction'] };
+    $$('[data-source]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.source === state.filters.source)));
+    $('#finding-source-note').textContent = state.filters.source === 'all' ? 'Counts and severity filters include both sources.' : `Counts and severity filters show ${sources[state.filters.source]} only.`;
     Object.entries(ids).forEach(([key, items]) => items.forEach(id => { if ($(`#${id}`).value !== state.filters[key]) $(`#${id}`).value = state.filters[key]; }));
     $('#attention-filter').checked = state.filters.attention; $('#can-enable-filter').checked = state.filters.canEnable;
     const selected = new Set(ownerScope().map(repo => repo.owner));
@@ -179,7 +190,7 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
       else button.closest('th').removeAttribute('aria-sort');
       button.querySelector('.sort-indicator').textContent = active ? state.filters.sortDirection === 'asc' ? '↑' : '↓' : '↕';
       const nextDirection = active ? state.filters.sortDirection === 'asc' ? 'descending' : 'ascending' : ['name', 'language', 'status'].includes(button.dataset.sort) ? 'ascending' : 'descending';
-      const label = button.dataset.sort === 'alerts' ? 'total vulnerabilities' : button.textContent.replace(/[↑↓↕]/g, '').trim();
+      const label = button.dataset.sort === 'alerts' ? 'open finding count' : button.textContent.replace(/[↑↓↕]/g, '').trim();
       button.title = `Sort by ${label}, ${nextDirection}`;
     });
   }
@@ -187,7 +198,7 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
     const scan = state.snapshot?.scan, error = state.error || (['paused', 'error'].includes(scan?.status) ? scan.error : null);
     $('#operation-notice').hidden = !error; $('#operation-message').textContent = error ? `${error}${scan?.retryAt ? ` Try again after ${time(scan.retryAt)}.` : ''}` : '';
     $('#scan-notice').hidden = !state.scanning;
-    $('#scan-message').textContent = ({ authentication: 'Checking GitHub CLI authentication…', repositories: 'Discovering repositories across owners…', enablement: 'Checking Dependabot enablement…', alerts: 'Reading available Dependabot alerts…' })[scan?.phase] || 'Starting scan…';
+    $('#scan-message').textContent = ({ authentication: 'Checking GitHub CLI authentication…', repositories: 'Discovering repositories across owners…', enablement: 'Checking Dependabot enablement…', alerts: 'Reading Dependabot and CodeQL alerts…' })[scan?.phase] || 'Starting scan…';
     $('#scan-count').textContent = scan?.total ? `${scan.processed} / ${scan.total}` : 'Discovering…'; $('#scan-fill').style.width = scan?.total ? `${Math.round(scan.processed / scan.total * 100)}%` : '6%';
     $('#scan-time').textContent = scan?.completedAt ? `${state.snapshot?.demo ? 'Demo · ' : ''}${scan.status === 'complete' ? 'Last scan' : 'Scan stopped'} ${time(scan.completedAt)}` : 'No completed scan';
     $('#refresh-button').disabled = state.scanning || state.enabling || state.requesting || (scan?.status === 'paused' && Date.parse(scan.retryAt) > Date.now());
@@ -200,6 +211,7 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
   function render() {
     const titles = { repositories: 'Repositories', coverage: 'Coverage' };
     $('#page-title').textContent = titles[state.view]; $('#breadcrumb-current').textContent = titles[state.view];
+    $('#page-intro').textContent = state.view === 'coverage' ? 'Dependabot enablement across the repositories you can see.' : 'Dependency alerts and code findings in one view.';
     document.title = `${titles[state.view]} · Dependabot Sitrep`;
     $$('[data-view]').forEach(button => { if (!button.classList.contains('nav-item')) return; button.classList.toggle('active', button.dataset.view === state.view); if (button.dataset.view === state.view) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
     $('#login-state').hidden = state.connected; $('#connected-content').hidden = !state.connected; $('#refresh-button').hidden = !state.connected; $('#scan-time').hidden = !state.connected;
@@ -210,7 +222,7 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
     renderOwners(); renderMetrics(); renderRows(); renderCoverage(); syncControls(); renderStatus();
     $$('[data-weight]').forEach(segment => { segment.style.flexGrow = segment.dataset.weight; });
     if ($('#repo-drawer').open) { const repo = repositories.find(item => item.id === state.activeRepo); if (repo) renderDrawer(repo); else $('#repo-drawer').close(); }
-    if ($('#enable-modal').open && $('#confirm-enable')) $('#confirm-enable').disabled = !$('#enable-ack')?.checked || !eligible(repositories.find(item => item.id === state.pendingEnable));
+    if ($('#enable-modal').open && $('#confirm-enable')) $('#confirm-enable').disabled = !$('#enable-ack')?.checked || !eligibleTarget(repositories.find(item => item.id === state.pendingEnable));
     savePreferences();
   }
   function savePreferences() {
@@ -246,18 +258,28 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
   function showToast(message) { clearTimeout(toastTimer); $('#toast').innerHTML = `${icon('info')}<span>${esc(message)}</span>`; $('#toast').hidden = false; toastTimer = setTimeout(() => { $('#toast').hidden = true; }, 6500); }
   function alertCard(alert) {
     const severity = severities.includes(alert.severity) ? alert.severity : 'unknown';
-    return `<article class="alert-card"><div class="alert-heading"><span class="alert-package">${icon('package')}<strong>${esc(alert.package)}</strong><span class="ecosystem">${esc(alert.ecosystem)}</span></span><span class="severity-badge ${severity}">${severity}</span></div><h3>${esc(alert.summary)}</h3><dl class="alert-fields"><div><dt>Vulnerable range</dt><dd><code>${esc(alert.vulnerableRange || 'Not provided')}</code></dd></div><div><dt>Fixed in</dt><dd><code>${esc(alert.patchedVersion || 'No patched version listed')}</code></dd></div><div class="full-width"><dt>Manifest</dt><dd><code>${esc(alert.manifest || 'Not provided')}</code></dd></div></dl>${link(alert.url, state.snapshot.session.host, `View alert #${alert.number}`)} ${link(alert.advisoryUrl, 'github.com', 'View advisory')}</article>`;
+    const codeql = alert.source === 'codeql';
+    const location = alert.path ? `${alert.path}${Number.isSafeInteger(alert.line) && alert.line > 0 ? `:${alert.line}` : ''}` : 'Not provided';
+    const fields = codeql
+      ? `<div><dt>Location</dt><dd><code>${esc(location)}</code></dd></div><div><dt>Rule</dt><dd><code>${esc(alert.ruleId || 'Not provided')}</code></dd></div>`
+      : `<div><dt>Vulnerable range</dt><dd><code>${esc(alert.vulnerableRange || 'Not provided')}</code></dd></div><div><dt>Fixed in</dt><dd><code>${esc(alert.patchedVersion || 'No patched version listed')}</code></dd></div><div class="full-width"><dt>Manifest</dt><dd><code>${esc(alert.manifest || 'Not provided')}</code></dd></div>`;
+    return `<article class="alert-card"><div class="alert-heading"><span class="finding-source ${alert.source}">${icon(codeql ? 'code' : 'package')}${sources[alert.source]}</span><span class="severity-badge ${severity}">${severity === 'unknown' ? 'Unrated' : severity}</span></div><h3>${esc(alert.summary)}</h3>${codeql ? '' : `<p class="finding-package"><code>${esc(alert.package)}</code> · ${esc(alert.ecosystem)}</p>`}<dl class="alert-fields">${fields}</dl>${link(alert.url, state.snapshot.session.host, `View ${sources[alert.source]} alert #${alert.number}`)} ${link(alert.advisoryUrl, 'github.com', 'View advisory')}</article>`;
+  }
+  function drawerSources(repo) {
+    const dependabotCount = total(repo);
+    const pending = ['queued', 'scanning'].includes(repo.scanState);
+    const dependabotHelp = dependabotCount !== null ? `Checked ${time(repo.checkedAt)}` : repo.enabled === false ? 'Enable alerts to check for vulnerable dependencies.' : pending ? 'Waiting for alert results.' : repo.error || 'Dependabot alert details could not be read.';
+    const codeqlHelp = total(repo, 'codeql') !== null ? `Checked ${time(repo.codeql.checkedAt)}` : pendingCodeql(repo) ? 'Waiting for CodeQL results.' : repo.codeql.error;
+    return `<div class="drawer-sources" aria-label="Security sources" role="group"><section><h3>${icon('package')}Dependabot ${badge(repo)}</h3><strong>${dependabotCount !== null ? `${dependabotCount} open` : repo.enabled === false ? 'Not checked' : pending ? 'Pending' : 'Unavailable'}</strong><p>${esc(dependabotHelp)}</p>${eligible(repo) ? `<button class="btn btn-secondary btn-small" data-enable="${esc(repo.id)}">Enable alerts</button>` : ''}</section><section><h3>${icon('code')}CodeQL</h3><strong>${codeqlCaption(repo)}</strong><p>${repo.defaultBranch ? `Branch: <code>${esc(repo.defaultBranch)}</code>` : 'Default branch'}</p><p>${esc(codeqlHelp)}</p></section></div>`;
   }
   function renderDrawer(repo) {
     const key = JSON.stringify([repo, state.scanning, state.enabling, state.requesting, state.snapshot.demo]); if (key === drawerKey) return; drawerKey = key;
     const scroll = $('#repo-drawer .drawer-body')?.scrollTop || 0, restoreCloseFocus = document.activeElement?.dataset.close === 'repo-drawer';
-    const count = total(repo), pending = ['queued', 'scanning'].includes(repo.scanState);
-    let contents;
-    if (repo.enabled === false) contents = `<div class="empty-state"><div class="empty-icon">${icon('shield')}</div><h3>Dependabot alerts are disabled.</h3><p>${repo.archived ? 'This repository is archived. Unarchive it in GitHub before changing its settings.' : repo.admin ? 'Enable alerts to identify vulnerable dependencies in this repository.' : 'A repository administrator is required to enable alerts here.'}</p>${eligible(repo) ? `<button class="btn btn-primary" data-enable="${esc(repo.id)}">${icon('shield')}Enable alerts</button>` : ''}</div>`;
-    else if (!repo.countsReadable) contents = `<div class="empty-state"><div class="empty-icon">${icon(pending ? 'refresh' : 'lock')}</div><h3>${pending ? 'Alert scan pending.' : repo.enabled === true ? 'Enabled. Alert counts unavailable.' : 'Enablement could not be confirmed.'}</h3><p>${esc(repo.error || (pending ? 'This repository has not finished scanning. Its missing counts are excluded from totals.' : 'The active GitHub CLI credentials could not read these details.'))}</p>${!pending ? '<button class="btn btn-secondary" data-action="access-help">Understand access</button>' : ''}</div>`;
-    else if (count === 0) contents = `<div class="empty-state"><div class="empty-icon">${icon('shield')}</div><h3>No open alerts returned.</h3><p>The alert endpoint was read successfully at ${esc(time(repo.checkedAt))}. Coverage and alert access are checked separately.</p></div>`;
-    else contents = `<div class="detail-tabs"><strong>Open alerts <span>${count}</span></strong><span>Highest severity first</span></div>${state.snapshot.demo ? '<p class="sample-alert-note">Fictional demo alerts. Changes are simulated locally.</p>' : ''}${[...repo.alerts].sort((a, b) => (severities.indexOf(a.severity) < 0 ? 4 : severities.indexOf(a.severity)) - (severities.indexOf(b.severity) < 0 ? 4 : severities.indexOf(b.severity))).map(alertCard).join('')}`;
-    $('#repo-drawer').innerHTML = `<header class="drawer-head"><div class="drawer-kicker">REPOSITORY DETAILS ${state.snapshot.demo ? '<span class="sample-badge">Demo</span>' : ''}</div><button class="icon-button drawer-close" data-close="repo-drawer" aria-label="Close repository details">${icon('close')}</button><div class="drawer-owner">${esc(repo.owner)} /</div><h2 class="drawer-title" id="drawer-title">${esc(repo.name)}</h2><div class="drawer-meta"><span class="language-dot lang-${languageClass(repo.language)}"></span>${esc(repo.language || 'No language detected')}<span>·</span>${repo.private ? 'Private' : 'Public'}<span>·</span>${esc(repo.permission.toLowerCase())} access${repo.archived ? '<span class="archived-label">Archived</span>' : ''}</div></header><div class="drawer-body"><div class="detail-summary"><div><span>Dependabot alerts</span>${badge(repo)}</div><div><span>Open alerts</span><strong>${count === null ? 'Unavailable' : count}</strong></div><div><span>Alert read access</span><strong>${repo.enabled === false ? 'Not assessed' : pending ? 'Pending scan' : repo.countsReadable ? 'Granted' : 'Unavailable'}</strong></div></div>${securitySection(repo)}${contents}</div><footer class="drawer-footer"><span>Checked ${esc(time(repo.checkedAt))}</span>${link(repo.url, state.snapshot.session.host, 'Open repository', 'btn btn-secondary btn-small')}</footer>`;
+    const findings = openFindings(repo);
+    const partial = total(repo) === null || total(repo, 'codeql') === null;
+    const contents = findings.length ? `<section aria-labelledby="findings-title"><div class="findings-heading"><h3 id="findings-title">Open findings <span class="result-count">${findings.length}</span></h3><span>${partial ? 'Available only · ' : ''}Highest severity first</span></div>${findings.map(alertCard).join('')}</section>`
+      : `<div class="empty-state"><div class="empty-icon">${icon(partial ? 'info' : 'shield')}</div><h3>${partial ? 'No findings to display' : 'No open findings returned'}</h3><p>${partial ? 'One or both sources could not be checked yet. Missing counts do not mean zero findings.' : 'Both alert sources were read successfully.'}</p></div>`;
+    $('#repo-drawer').innerHTML = `<header class="drawer-head"><div class="drawer-kicker">REPOSITORY SECURITY ${state.snapshot.demo ? '<span class="sample-badge">Demo</span>' : ''}</div><button class="icon-button drawer-close" data-close="repo-drawer" aria-label="Close repository details">${icon('close')}</button><div class="drawer-owner">${esc(repo.owner)} /</div><h2 class="drawer-title" id="drawer-title">${esc(repo.name)}</h2><div class="drawer-meta"><span class="language-dot lang-${languageClass(repo.language)}"></span>${esc(repo.language || 'No language detected')}<span>·</span>${repo.private ? 'Private' : 'Public'}<span>·</span>${esc(repo.permission.toLowerCase())} access${repo.archived ? '<span class="archived-label">Archived</span>' : ''}</div></header><div class="drawer-body">${drawerSources(repo)}${contents}${securitySection(repo)}</div><footer class="drawer-footer"><span>Dependabot + CodeQL</span>${link(repo.url, state.snapshot.session.host, 'Open repository', 'btn btn-secondary btn-small')}</footer>`;
     $('#repo-drawer .drawer-body').scrollTop = scroll; if (restoreCloseFocus) $('#repo-drawer [data-close]').focus({ preventScroll: true });
   }
   function openRepo(id) { const repo = repositories.find(item => item.id === id); if (!repo) return; state.activeRepo = id; drawerKey = ''; renderDrawer(repo); if (!$('#repo-drawer').open) $('#repo-drawer').showModal(); $('#repo-drawer [data-close]').focus(); }
@@ -310,7 +332,7 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
   }
   function accessHelp() {
     const limited = ownerScope().filter(repo => repo.enabled === null || (repo.enabled === true && !repo.countsReadable));
-    $('#connection-modal').innerHTML = `<header class="modal-head"><h2 id="connection-title">Repository visibility and alert access</h2><button class="icon-button" data-close="connection-modal" aria-label="Close access information">${icon('close')}</button></header><div class="modal-body"><p>The active GitHub CLI credentials may see a repository without permission to read its Dependabot alerts or settings. Ask a repository administrator to review alert access, token permissions, and organization SSO authorization.</p>${limited.slice(0, 8).map(repo => `<div class="connection-row"><strong>${esc(repo.fullName)}</strong><span>${repo.enabled === null ? 'Settings unknown' : 'Alert counts unavailable'}</span></div>`).join('')}${limited.length > 8 ? `<p>And ${limited.length - 8} other repositories in this scope.</p>` : ''}<p class="permission-note">A 403 or 404 does not establish that alerts are disabled. Missing counts are never treated as zero.</p></div><footer class="modal-footer"><button class="btn btn-primary" data-close="connection-modal">Got it</button></footer>`; $('#connection-modal').showModal();
+    $('#connection-modal').innerHTML = `<header class="modal-head"><h2 id="connection-title">Repository visibility and alert access</h2><button class="icon-button" data-close="connection-modal" aria-label="Close access information">${icon('close')}</button></header><div class="modal-body"><p>The active GitHub CLI credentials may see a repository without permission to read its Dependabot or CodeQL alerts. The repositories below have unavailable Dependabot settings or counts. CodeQL access is shown separately in each repository’s details.</p>${limited.slice(0, 8).map(repo => `<div class="connection-row"><strong>${esc(repo.fullName)}</strong><span>${repo.enabled === null ? 'Settings unknown' : 'Alert counts unavailable'}</span></div>`).join('')}${limited.length > 8 ? `<p>And ${limited.length - 8} other repositories in this scope.</p>` : ''}<p class="permission-note">A 403 or 404 does not establish that alerts are disabled. Missing counts are never treated as zero.</p></div><footer class="modal-footer"><button class="btn btn-primary" data-close="connection-modal">Got it</button></footer>`; $('#connection-modal').showModal();
   }
   function showConnection() {
     const session = state.snapshot?.session || {};
@@ -324,6 +346,7 @@ import { normalizeOwnerScope, scopeRepositories } from './owner-scope.js';
       state.filters.sort = sort;
       render();
     }
+    else if (target.dataset.source) { state.filters.source = target.dataset.source; render(); }
     else if (target.dataset.view) { event.preventDefault(); setView(target.dataset.view); }
     else if (target.dataset.org) { state.filters.org = ['all', 'personal'].includes(target.dataset.org) ? target.dataset.org : [target.dataset.org]; state.view = 'repositories'; closeNavigation(); render(); }
     else if (target.dataset.open) openRepo(target.dataset.open);

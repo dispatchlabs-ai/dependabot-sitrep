@@ -101,6 +101,46 @@ test('canonical alert pagination exceptions cannot change host or apply to repos
   assert.equal(inventory.calls.length, 1);
 });
 
+test('CodeQL lists only open findings on the default branch, follows pagination, and keeps security severity distinct', async () => {
+  const raw = {
+    number: 7, html_url: 'https://github.com/acme/app/security/code-scanning/7', tool: { name: 'CodeQL' },
+    rule: { id: 'js/example', description: 'Example finding', severity: 'warning', security_severity_level: 'high' },
+    most_recent_instance: { location: { path: 'src/example.js', start_line: 14 }, message: { text: 'Not published in the dashboard' } },
+  };
+  const { client, calls } = harness([
+    reply([raw, { ...raw, number: 8, tool: { name: 'Other scanner' } }], {
+      headers: { Link: '<https://api.github.com/repositories/42/code-scanning/alerts?per_page=100&after=abc%3D>; rel="next"' },
+    }),
+    reply([raw, { ...raw, number: 9, rule: { severity: 'error' }, most_recent_instance: null }]),
+  ]);
+  const alerts = await client.listCodeqlAlerts('acme/app', 'release/stable+test');
+  assert.deepEqual(alerts, [
+    { number: 7, url: raw.html_url, severity: 'high', summary: 'Example finding', ruleId: 'js/example', path: 'src/example.js', line: 14 },
+    { number: 9, url: raw.html_url, severity: 'unknown', summary: 'CodeQL finding', ruleId: null, path: null, line: null },
+  ]);
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(method(call), 'GET');
+    const [resource, search] = endpoint(call).split('?');
+    const query = new URLSearchParams(search);
+    assert.equal(resource, 'repos/acme/app/code-scanning/alerts');
+    assert.equal(query.get('tool_name'), 'CodeQL');
+    assert.equal(query.get('state'), 'open');
+    assert.equal(query.get('ref'), 'refs/heads/release/stable+test');
+  }
+  assert.equal(new URLSearchParams(endpoint(calls[1]).split('?')[1]).get('after'), 'abc=');
+});
+
+test('CodeQL cannot paginate into another alert source and does not treat 403 or 404 as an empty list', async () => {
+  const wrongSource = harness([reply([], { headers: { Link: '<https://api.github.com/repositories/42/dependabot/alerts?page=2>; rel="next"' } })]);
+  await assert.rejects(wrongSource.client.listCodeqlAlerts('acme/app'), { kind: 'protocol' });
+  assert.equal(wrongSource.calls.length, 1);
+  for (const status of [403, 404]) {
+    const { client } = harness([reply({}, { status })]);
+    await assert.rejects(client.listCodeqlAlerts('acme/app'), { status });
+  }
+});
+
 test('enablement is read in GraphQL batches and preserves fields unaffected by partial errors', async () => {
   const repos = [repository(1), repository(2, { admin: true }), repository(3), repository(4)];
   const { client, calls } = harness([reply({

@@ -3,6 +3,16 @@ import { createDemoSnapshot } from './demo.js';
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const severities = ['critical', 'high', 'medium', 'low'];
 const alertFields = ['number', 'url', 'package', 'ecosystem', 'severity', 'summary', 'manifest', 'vulnerableRange', 'patchedVersion', 'advisoryUrl', 'createdAt'];
+const codeqlFields = ['number', 'url', 'severity', 'summary', 'ruleId', 'path', 'line'];
+const queuedCodeql = () => ({ state: 'queued', counts: null, alerts: [], error: null, checkedAt: null });
+
+function countAlerts(alerts) {
+  const counts = { total: alerts.length, critical: 0, high: 0, medium: 0, low: 0 };
+  for (const alert of alerts) {
+    if (severities.includes(alert.severity)) counts[alert.severity]++;
+  }
+  return counts;
+}
 
 function failure(message, kind = 'validation', status = 400) {
   return Object.assign(new Error(message), { kind, status });
@@ -44,6 +54,8 @@ function normalize(raw, host) {
     private: Boolean(raw.private), archived: Boolean(raw.archived),
     permission: permission(raw), alertsEnabled: null, scanState: 'queued',
     counts: null, alerts: [], canEnable: false, checkedAt: null, error: null,
+    defaultBranch: typeof raw.default_branch === 'string' && raw.default_branch ? raw.default_branch : null,
+    codeql: queuedCodeql(),
     securityUpdatesEnabled: null, securityUpdatesPaused: null, securityUpdatesError: null,
   };
 }
@@ -64,11 +76,7 @@ function applyAlerts(row, alerts, host) {
     result.advisoryUrl = safeUrl(result.advisoryUrl, 'github.com');
     return result;
   });
-  row.counts = Object.fromEntries(['total', ...severities].map((key) => [key, 0]));
-  row.counts.total = row.alerts.length;
-  for (const alert of row.alerts) {
-    if (severities.includes(alert.severity)) row.counts[alert.severity]++;
-  }
+  row.counts = countAlerts(row.alerts);
   if (row.alerts.length > 0) row.alertsEnabled = true;
   row.scanState = 'complete';
   row.error = null;
@@ -210,6 +218,7 @@ export class Dashboard {
         }
         row.checkedAt = this.now();
       }
+      await this.readCodeql(row);
       if (row.permission === 'ADMIN') await this.readSecurityUpdates(row);
       this.state.scan.processed++;
     }
@@ -223,6 +232,29 @@ export class Dashboard {
     this.state.scan.status = 'complete';
     this.state.scan.phase = 'complete';
     this.state.scan.completedAt = this.now();
+  }
+
+  async readCodeql(row) {
+    row.codeql.state = 'scanning';
+    try {
+      const findings = await this.client.listCodeqlAlerts(row.fullName, row.defaultBranch);
+      const alerts = findings.map((alert) => {
+        const result = Object.fromEntries(codeqlFields.map((key) => [key, alert[key] ?? null]));
+        result.url = safeUrl(result.url, this.state.session.host);
+        return result;
+      });
+      row.codeql = { state: 'complete', counts: countAlerts(alerts), alerts, error: null, checkedAt: this.now() };
+    } catch (error) {
+      if (['auth', 'cli_missing', 'rate_limit'].includes(error?.kind)) {
+        row.codeql = queuedCodeql();
+        throw error;
+      }
+      const inaccessible = ['permission', 'restricted', 'not_found'].includes(error?.kind);
+      row.codeql = {
+        state: inaccessible ? 'unavailable' : 'error', counts: null, alerts: [], checkedAt: this.now(),
+        error: inaccessible ? 'GitHub did not make CodeQL alerts available. Code scanning may not be configured, or your credentials may lack access.' : message(error),
+      };
+    }
   }
 
   async readSecurityUpdates(row) {
@@ -276,7 +308,10 @@ export class Dashboard {
       applyMetadata(fresh, metadata);
       if (securityUpdates) {
         Object.assign(row, { archived: fresh.archived, permission: fresh.permission, alertsEnabled: fresh.alertsEnabled, canEnable: fresh.canEnable });
-      } else Object.assign(row, fresh);
+      } else {
+        // A Dependabot settings change does not refresh the CodeQL snapshot.
+        Object.assign(row, { ...fresh, codeql: row.codeql, defaultBranch: row.defaultBranch });
+      }
       if (row.archived || row.permission !== 'ADMIN' || raw.permissions?.admin !== true) {
         row.canEnable = false;
         throw failure(row.archived ? 'Archived repositories cannot be changed.' : 'Repository administrator access is required to change settings.', 'permission', 403);
@@ -333,11 +368,13 @@ export class Dashboard {
     const rows = clone(this.state.repositories);
     this.state.scan.phase = 'alerts';
     this.state.scan.total = rows.length;
-    this.state.repositories = rows.map((row) => ({ ...row, scanState: 'queued', counts: null, alerts: [], canEnable: false, checkedAt: null }));
+    this.state.repositories = rows.map((row) => ({ ...row, scanState: 'queued', counts: null, alerts: [], codeql: queuedCodeql(), canEnable: false, checkedAt: null }));
     for (let index = 0; index < rows.length; index++) {
       this.state.repositories[index].scanState = 'scanning';
+      this.state.repositories[index].codeql.state = 'scanning';
       await new Promise((resolve) => setTimeout(resolve, 150));
-      this.state.repositories[index] = { ...rows[index], checkedAt: this.now() };
+      const checkedAt = this.now();
+      this.state.repositories[index] = { ...rows[index], checkedAt, codeql: { ...rows[index].codeql, checkedAt } };
       this.state.scan.processed++;
     }
     this.state.scan.status = 'complete';

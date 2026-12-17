@@ -17,6 +17,33 @@ function alertsFor(fullName, levels) {
   });
 }
 
+const codeqlExamples = {
+  'api-gateway': [
+    ['high', 'Untrusted input reaches a file path', 'js/path-injection', 'src/routes/export.ts', 48],
+    ['medium', 'Sensitive information is written to logs', 'js/clear-text-logging', 'src/middleware/request-log.ts', 26],
+  ],
+  'customer-portal': [['medium', 'Untrusted data is rendered as HTML', 'js/xss', 'src/views/profile.ts', 87]],
+  'billing-service': [['high', 'Query is built from user input', 'py/sql-injection', 'billing/reports.py', 112]],
+  'mobile-api': [['low', 'Cookie is missing a secure attribute', 'go/insecure-cookie', 'internal/session/cookie.go', 34]],
+  'design-system': [],
+  'marketing-site': [],
+};
+
+function demoCodeql(name, fullName, checkedAt) {
+  const examples = codeqlExamples[name];
+  if (!examples) return {
+    state: 'unavailable', counts: null, alerts: [], checkedAt,
+    error: 'GitHub did not make CodeQL alerts available. Code scanning may not be configured, or your credentials may lack access.',
+  };
+  const alerts = examples.map(([severity, summary, ruleId, path, line], index) => ({
+    number: index + 1, url: `https://github.com/${fullName}/security/code-scanning/${index + 1}`,
+    severity, summary, ruleId, path, line,
+  }));
+  const counts = { total: alerts.length, critical: 0, high: 0, medium: 0, low: 0 };
+  for (const alert of alerts) counts[alert.severity]++;
+  return { state: 'complete', counts, alerts, error: null, checkedAt };
+}
+
 export function createDemoSnapshot(clock = () => Date.now()) {
   const now = new Date(clock()).toISOString();
   const definitions = [
@@ -43,6 +70,7 @@ export function createDemoSnapshot(clock = () => Date.now()) {
       name, fullName, url: `https://github.com/${fullName}`, language,
       private: owner !== 'alexchen' && name !== 'marketing-site', archived, permission,
       alertsEnabled: enabled, scanState: state || (enabled ? 'complete' : 'disabled'), counts, alerts,
+      defaultBranch: 'main', codeql: demoCodeql(name, fullName, now),
       securityUpdatesEnabled: permission === 'ADMIN' ? enabled === true && (index % 3 === 0 || index === 10) : null,
       securityUpdatesPaused: permission === 'ADMIN' ? index === 10 : null,
       securityUpdatesError: null,

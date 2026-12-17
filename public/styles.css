@@ -208,4 +208,49 @@ html{font-size:14px}.app-shell{display:block}.sidebar{position:fixed;left:0;top:
   .owner-picker-actions .text-button{min-height:34px}
 }
 
-.security-settings{border:1px solid var(--border);border-radius:7px;padding:14px;margin-bottom:18px}.security-settings h3{font-size:13px;margin:0 0 8px}.security-settings p{font-size:11px;line-height:1.6;color:var(--muted);margin:8px 0}.security-settings .btn{margin-top:6px}
+.security-settings{border:1px solid var(--border);border-radius:7px;padding:14px;margin-top:20px}.security-settings h3{font-size:13px;margin:0 0 8px}.security-settings p{font-size:11px;line-height:1.6;color:var(--muted);margin:8px 0}.security-settings .btn{margin-top:6px}
+
+/* Security sources share the dashboard's tokens; color is reserved for status and severity. */
+.findings-metric{border-block-start-color:var(--accent-border-strong)}
+.findings-metric .metric-value{margin-top:7px}
+.metric-source-totals{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:9px;color:var(--muted);font-size:10px}
+.metric-source-totals span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.metric-source-totals svg,.row-source>svg,.finding-source svg,.drawer-sources h3 svg{width:13px;height:13px;flex:none;color:var(--accent)}
+.metric-source-totals strong{color:var(--fg);font:500 10px var(--font-mono)}
+.finding-scope{display:flex;align-items:center;flex-wrap:wrap;gap:8px 13px;margin-bottom:12px}
+.finding-scope p{color:var(--muted);font-size:11px;line-height:1.5}
+.source-switch{display:inline-flex;gap:2px;max-width:100%;padding:3px;border:1px solid var(--border);border-radius:7px;background:var(--bg)}
+.source-switch button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:32px;padding:5px 9px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--muted);font-size:11px;font-weight:500;transition:background .15s,color .15s}
+.source-switch button:hover{background:var(--control-hover);color:var(--fg)}
+.source-switch button[aria-pressed=true]{background:var(--surface);border-color:var(--border);color:var(--fg);box-shadow:0 1px 2px var(--button-shadow)}
+.source-switch svg{width:13px;height:13px;color:var(--accent);flex:none}
+.row-source{display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;color:var(--muted);font-size:10px}
+.row-source+.row-source{margin-top:4px}
+.row-source>span:first-of-type{color:var(--fg);font-weight:500}
+.row-source .codeql-status.has-findings{color:var(--fg);font-weight:500}
+.drawer-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;overflow:hidden;margin-bottom:21px;border:1px solid var(--border);border-radius:7px;background:var(--border)}
+.drawer-sources section{min-width:0;padding:13px;background:var(--surface)}
+.drawer-sources h3{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:11px;font-weight:600;margin-bottom:7px}
+.drawer-sources section>strong{font:500 16px var(--font-mono);color:var(--fg)}
+.drawer-sources p{margin-top:6px;color:var(--muted);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.drawer-sources .btn{margin-top:9px}
+.findings-heading,.findings-heading h3{display:flex;align-items:center;gap:8px}
+.findings-heading{justify-content:space-between;margin-bottom:10px}
+.findings-heading h3{font-size:13px;font-weight:600}
+.findings-heading>span{font-size:10px;color:var(--muted);text-align:right}
+.finding-source{display:inline-flex;align-items:center;gap:5px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;font:10px var(--font-mono);color:var(--muted)}
+.finding-source.codeql{background:var(--accent-soft);border-color:var(--accent-border-soft)}
+.alert-heading>.severity-badge.unknown{background:var(--status-bg);border-color:var(--border);color:var(--muted)}
+.alert-card>.finding-package{margin:-9px 0 12px;overflow-wrap:anywhere}
+@media(max-width:700px){
+  .finding-scope{align-items:flex-start}
+  .source-switch button{min-height:36px;padding-inline:8px}
+  .finding-scope p{font-size:10px}
+  .repo-table .status-cell{display:grid!important;gap:3px}
+  .row-source+.row-source{margin-top:0}
+}
+@media(max-width:390px){
+  .drawer-sources section{padding:10px}
+  .drawer-sources h3{font-size:10px}
+}
+@media(prefers-reduced-motion:reduce){.source-switch button{transition:none}}

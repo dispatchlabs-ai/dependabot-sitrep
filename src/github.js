@@ -167,11 +167,11 @@ export class GitHubClient {
     let url;
     try { url = new URL(next, `${this.apiOrigin}${this.apiPrefix}/`); }
     catch { throw new GitHubError('GitHub returned an invalid pagination link.', { kind: 'protocol' }); }
-    // GitHub uses numeric repository URLs in Dependabot cursor links. Keep the
-    // caller's owner/repo endpoint and copy only the pagination query string.
-    const canonicalAlertPath = /^repos\/[^/]+\/[^/]+\/dependabot\/alerts$/.test(resource)
-      && url.pathname.startsWith(`${this.apiPrefix}/`)
-      && /^\/repositories\/\d+\/dependabot\/alerts$/.test(url.pathname.slice(this.apiPrefix.length));
+    // GitHub can use numeric repository URLs in alert pagination links. Keep
+    // the caller's owner/repo and alert source; copy only the query string.
+    const alertSuffix = /^repos\/[^/]+\/[^/]+\/(dependabot\/alerts|code-scanning\/alerts)$/.exec(resource)?.[1];
+    const canonicalAlertPath = alertSuffix && url.pathname.startsWith(`${this.apiPrefix}/`)
+      && /^\/repositories\/\d+\/(dependabot\/alerts|code-scanning\/alerts)$/.exec(url.pathname.slice(this.apiPrefix.length))?.[1] === alertSuffix;
     if (url.origin !== this.apiOrigin || url.username || url.password || url.hash
       || (url.pathname !== `${this.apiPrefix}/${resource}` && !canonicalAlertPath)) {
       throw new GitHubError('GitHub returned an unexpected pagination link.', { kind: 'protocol' });
@@ -268,6 +268,44 @@ export class GitHubClient {
       endpoint = this.#nextPage(headers.link, resource);
     }
     return alerts;
+  }
+
+  async listCodeqlAlerts(fullName, defaultBranch) {
+    const resource = `${repositoryPath(fullName)}/code-scanning/alerts`;
+    const filters = new URLSearchParams({ state: 'open', tool_name: 'CodeQL' });
+    if (defaultBranch) filters.set('ref', `refs/heads/${defaultBranch}`);
+    let endpoint = `${resource}?${filters}&per_page=100`;
+    const alerts = new Map();
+    const visited = new Set();
+    while (endpoint) {
+      if (visited.has(endpoint)) throw new GitHubError('GitHub repeated a CodeQL pagination link. Refresh to retry.', { kind: 'protocol' });
+      visited.add(endpoint);
+      const { status, body, headers } = await this.#request(endpoint);
+      if (status !== 200 || !Array.isArray(body)) throw new GitHubError('GitHub returned an unreadable CodeQL alert list.', { kind: 'protocol' });
+      for (const alert of body) {
+        if (!Number.isSafeInteger(alert?.number) || alert.number < 1 || typeof alert.tool?.name !== 'string') {
+          throw new GitHubError('GitHub returned an incomplete code scanning alert.', { kind: 'protocol' });
+        }
+        if (alert.tool.name.toLowerCase() !== 'codeql') continue;
+        const location = alert.most_recent_instance?.location;
+        const severity = alert.rule?.security_severity_level;
+        alerts.set(alert.number, {
+          number: alert.number, url: alert.html_url,
+          severity: ['critical', 'high', 'medium', 'low'].includes(severity) ? severity : 'unknown',
+          summary: alert.rule?.description || alert.rule?.name || 'CodeQL finding',
+          ruleId: alert.rule?.id ?? null,
+          path: location?.path ?? null, line: location?.start_line ?? null,
+        });
+      }
+      const next = this.#nextPage(headers.link, resource);
+      if (next) {
+        // Preserve the selected source and branch even if the link omits them.
+        const query = new URLSearchParams(next.slice(resource.length));
+        for (const [key, value] of filters) query.set(key, value);
+        endpoint = `${resource}?${query}`;
+      } else endpoint = null;
+    }
+    return [...alerts.values()];
   }
 
   async getRepository(fullName) {
